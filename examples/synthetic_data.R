@@ -30,11 +30,11 @@ make_synthetic_pwas <- function(n_subjects = 160L, seed = 20260905L) {
 
   effects <- data.frame(
     ANALYTE_NAME = c("synthetic_null", "synthetic_linear_positive",
-                     "synthetic_linear_negative", "synthetic_curvature",
+                     "synthetic_linear_negative", "synthetic_age_curvature",
                      "synthetic_age_interaction", "synthetic_combined"),
     intercept = c(2, 3, 4, 5, 6, 7),
     linear = c(0, 0.08, -0.08, -0.07, 0, 0.03),
-    quadratic = c(0, 0, 0, 0.009, 0, 0.006),
+    quadratic_age_interaction = c(0, 0, 0, 0.0006, 0, 0.0004),
     interaction = c(0, 0, 0, 0, 0.007, -0.005),
     stringsAsFactors = FALSE
   )
@@ -51,18 +51,18 @@ make_synthetic_pwas <- function(n_subjects = 160L, seed = 20260905L) {
     random_slope <- rnorm(n_subjects, sd = 0.05)
     abundance[j, ] <- effects$intercept[j] + baseline_terms +
       effects$linear[j] * pheno$TIME_YEARS +
-      effects$quadratic[j] * pheno$TIME_YEARS^2 +
+      effects$quadratic_age_interaction[j] * pheno$TIME_YEARS * age_centered^2 +
       effects$interaction[j] * pheno$TIME_YEARS * age_centered +
       random_intercept[subject_index] +
       random_slope[subject_index] * pheno$TIME_YEARS +
       rnorm(nrow(pheno), sd = 0.2)
     truth_rows[[j]] <- data.frame(
       ANALYTE_NAME = effects$ANALYTE_NAME[j],
-      TERM = c("(Intercept)", "TIME_YEARS", "I(TIME_YEARS^2)",
+      TERM = c("(Intercept)", "TIME_YEARS", "TIME_YEARS:I(AGE_C^2)",
                "AGE_C", "I(AGE_C^2)", "FEMALE1", "SITEB", "SITEC",
                "TIME_YEARS:AGE_C"),
       ESTIMATE = c(effects$intercept[j], effects$linear[j],
-                   effects$quadratic[j], 0.04, 0.001, 0.15, 0.12, -0.10,
+                   effects$quadratic_age_interaction[j], 0.04, 0.001, 0.15, 0.12, -0.10,
                    effects$interaction[j]),
       stringsAsFactors = FALSE
     )

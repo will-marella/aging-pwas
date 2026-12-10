@@ -38,12 +38,14 @@ pwas_time_spec(
 The fixed-effects model is:
 
 ```r
-RESPONSE ~ TIME_YEARS + I(TIME_YEARS^2) +
-  AGE_C + I(AGE_C^2) + TIME_YEARS:AGE_C +
+RESPONSE ~ TIME_YEARS + AGE_C + I(AGE_C^2) +
+  TIME_YEARS:AGE_C + TIME_YEARS:I(AGE_C^2) +
   FEMALE + additional_covariates
 ```
 
-`AGE_C = BASELINE_AGE - age_center`. Use a shared, prespecified age center rather than a cohort mean. Additional covariates enter as main effects; arbitrary caller-supplied formulas are not supported.
+`AGE_C = BASELINE_AGE - age_center`. Use a shared, prespecified age center rather than a cohort mean. The CARDIA runner uses 40, so `TIME_YEARS` directly estimates the age-40 slope. Additional covariates enter as main effects; arbitrary caller-supplied formulas are not supported.
+
+Holding covariates fixed, trajectories are linear over follow-up, while the time slope is quadratic in baseline age. The quadratic-age interaction does not make an individual's slope accelerate as they age. Both baseline-age main effects are retained alongside their time interactions.
 
 Each covariate is a named list with `type` (`"numeric"`, `"factor"`, or `"logical"`) and `timing` (`"baseline"` or `"time_varying"`). Factors also declare `levels` and `reference`. For example:
 
@@ -57,7 +59,7 @@ covariates = list(
 
 Baseline covariates must be consistent within participants. Logical covariates must be logical vectors and are modeled with explicit `FALSE = 0` and `TRUE = 1` coding. Factor covariates accept factors or character vectors containing the declared labels and use treatment coding with the declared reference. Time-varying adjustment changes the scientific interpretation: estimated time effects then condition on those variables. Covariate selection and timing require substantive justification.
 
-The default random structure is `(1 + TIME_YEARS | SUBJECT_ID)`, with correlated participant intercepts and linear slopes. `random_effects = "intercept"` prespecifies `(1 | SUBJECT_ID)`. The engine does not switch structures after a failed or singular fit. Population curvature does not require participant-specific random quadratic terms.
+The default random structure is `(1 + TIME_YEARS | SUBJECT_ID)`, with correlated participant intercepts and linear slopes. `random_effects = "intercept"` prespecifies `(1 | SUBJECT_ID)`. The engine does not switch structures after a failed or singular fit. There is no quadratic time term in either the fixed or random effects.
 
 The default minimum of 20 retained participants is a draft operational threshold, not a power calculation or a guarantee of reliable estimation.
 
@@ -88,13 +90,13 @@ This available-observation policy does not resolve informative dropout, survivor
 
 The random-intercept-and-slope specification also requires more retained observations than its two random effects per participant. If every retained participant has only two observations, that structure is flagged as unsupported; it is not replaced automatically.
 
-At least three distinct times are needed to estimate separate linear and quadratic time effects under a common visit schedule. The fixed-effect rank check detects exact aliasing. Three or more times do not alone establish adequate precision or individual support for curvature.
+Estimating quadratic variation of slopes with baseline age requires variation in retained baseline ages. The fixed-effect rank check detects exact aliasing; passing it does not alone establish adequate precision or support across the age range.
 
 ## Inference
 
 Each eligible protein gets one maximum-likelihood mixed-model fit. The engine reports fixed-effect estimates, standard errors, Satterthwaite degrees of freedom, confidence intervals, and p-values. BH correction runs across valid proteins separately for each coefficient term. There are no reduced-model comparisons or generated change contrasts.
 
-`TIME_YEARS` describes the slope at time zero and the chosen age center; `I(TIME_YEARS^2)` describes curvature; `TIME_YEARS:AGE_C` describes how slopes differ by baseline age. Read estimates and uncertainty together. Coefficient magnitudes have different units, and p-values do not measure effect importance. Individual term tests do not provide an omnibus test of the full trajectory.
+`TIME_YEARS` describes the follow-up slope at the chosen baseline-age center. `TIME_YEARS:AGE_C` gives the local change in slope per additional year of baseline age at that center; `TIME_YEARS:I(AGE_C^2)` describes curvature in the slope-versus-baseline-age relationship. At centered age `a`, the time slope is `beta_time + a * beta_time_age + a^2 * beta_time_age2`. Read estimates and uncertainty together. Coefficient magnitudes have different units, and p-values do not measure effect importance. Individual term tests do not provide an omnibus test of age-dependent slopes.
 
 Converged singular fits retain computed confidence intervals and p-values, including BH adjustment, with `STATUS = "singular"` and `FULL_SINGULAR = TRUE`. `INFERENCE_OK` indicates that coefficient inference was computed successfully; it does not clear the singularity flag. The engine does not refit these proteins with a different random-effects structure.
 
@@ -108,13 +110,25 @@ Other failed fits remain in the results with explicit status. Available estimate
 | --- | --- |
 | `coefficients` | One row per protein and fixed-effect term: `ANALYTE_NAME`, `TERM`, `ESTIMATE`, `SE`, `DF`, `CI_LOW`, `CI_HIGH`, `P_VALUE`, `BH_P_VALUE`, `INFERENCE_OK`, `STATUS`. |
 | `covariance` | A named list of fixed-effect coefficient covariance matrices, one per protein when available. |
-| `model_qc` | One row per protein: retained sample/participant counts, age/time ranges, rank, convergence, singularity, residual SD, warnings/errors, status, and worker PID. |
+| `model_qc` | One row per protein: retained sample/participant counts, age/time ranges, baseline-age quartiles/mean/SD, rank, convergence, singularity, residual SD, warnings/errors, status, and worker PID. |
 | `visit_coverage` | Retained visit-count distributions per protein. |
+| `age_distribution` | Five-year baseline-age-band counts for each protein's retained participants. |
 | `exclusions` | Sequential, nonoverlapping sample exclusion counts per protein and reason. |
 | `multiplicity` | Requested, valid, and withheld coefficient p-value counts per term. |
 | `metadata` | Model specification, preprocessing, input QC, execution settings, source/package versions, checksums, and session information. |
 
-`TERM` holds the exact model coefficient name, such as `TIME_YEARS`, `I(TIME_YEARS^2)`, `TIME_YEARS:AGE_C`, or `FEMALE1`. `ANALYTE_NAME` identifies the protein wherever a protein key applies.
+`TERM` holds the exact model coefficient name, such as `TIME_YEARS`, `I(AGE_C^2)`, `TIME_YEARS:AGE_C`, `TIME_YEARS:I(AGE_C^2)`, or `FEMALE1`. `ANALYTE_NAME` identifies the protein wherever a protein key applies.
+
+### Baseline-age summaries
+
+Age summaries use one baseline age per unique participant, regardless of visit count. They keep the original `BASELINE_AGE` when an analyte is missing at the baseline visit. Input and retained populations are separate:
+
+- `metadata$input_qc$baseline_age_summary` describes all validated input participants before analyte-specific exclusions. It is a named list with `n_subjects`, `min`, `q1`, `median`, `q3`, `max`, `mean`, and `sd`.
+- `metadata$input_qc$baseline_age_distribution` holds input-participant counts in `AGE_LOWER`, `AGE_UPPER`, and `N_SUBJECTS` columns.
+- `model_qc` adds `BASELINE_AGE_Q1`, `BASELINE_AGE_MEDIAN`, `BASELINE_AGE_Q3`, `BASELINE_AGE_MEAN`, and `BASELINE_AGE_SD` for each analyte's retained participants, alongside existing `N_SUBJECTS` and age minimum/maximum fields.
+- `age_distribution` contains `ANALYTE_NAME`, `AGE_LOWER`, `AGE_UPPER`, and `N_SUBJECTS` for those same retained participants after missing-abundance, missing-covariate and repeated-visit exclusions. These are sample summaries even if the resulting model cannot be fitted.
+
+Quartiles use R's type-7 quantiles. Age bands are left-closed, right-open five-year intervals, starting at 0: `[0,5)`, `[5,10)`, ..., `[120,125)`. Only nonzero bands are stored; an omitted band has zero participants. For an analyte with no retained participants, summary statistics are `NA`, `N_SUBJECTS` is zero, and no distribution rows are stored. SD is `NA` with fewer than two participants. These aggregate summaries are saved in the RDS; the coefficient CSV schema is unchanged.
 
 ### Coefficient covariance
 
@@ -131,7 +145,7 @@ For a future combination with weights `L`, the coefficients give `sum(L * beta_h
 | `result.rds` | The complete result object described above. |
 | `results.csv` | One row per protein, with fit status, counts, and all fixed-effect coefficient summaries. |
 
-The CSV starts with `ANALYTE_NAME`, `STATUS`, `N_OBS`, `N_SUBJECTS`, `FULL_CONVERGED`, and `FULL_SINGULAR`. It then has `<TERM>__<FIELD>` columns for `ESTIMATE`, `SE`, `DF`, `CI_LOW`, `CI_HIGH`, `P_VALUE`, `BH_P_VALUE`, and `INFERENCE_OK`. For example, `TIME_YEARS__ESTIMATE` is the linear time estimate and `I(TIME_YEARS^2)__BH_P_VALUE` is the adjusted curvature coefficient p-value. Read with `check.names = FALSE` in R to preserve those names. Failed proteins remain in the CSV; missing values are empty cells.
+The CSV starts with `ANALYTE_NAME`, `STATUS`, `N_OBS`, `N_SUBJECTS`, `FULL_CONVERGED`, and `FULL_SINGULAR`. It then has `<TERM>__<FIELD>` columns for `ESTIMATE`, `SE`, `DF`, `CI_LOW`, `CI_HIGH`, `P_VALUE`, `BH_P_VALUE`, and `INFERENCE_OK`. For example, `TIME_YEARS__ESTIMATE` is the time slope at the chosen baseline-age center and `TIME_YEARS:I(AGE_C^2)__BH_P_VALUE` is the adjusted p-value for quadratic baseline-age variation in that slope. Read with `check.names = FALSE` in R to preserve those names. Failed proteins remain in the CSV; missing values are empty cells.
 
 The RDS retains detailed QC and provenance without exporting extra files or storing another copy of the wide CSV table. It contains no input tables, sample/participant identifiers, individual random effects, or fitted-model objects. Declared covariate labels and preprocessing descriptions remain in metadata and must not contain participant identifiers.
 
@@ -145,11 +159,13 @@ Resume requires an identical hash of the validated inputs, model specification, 
 
 Partial files contain completed proteins and available raw p-values/CIs. `BH_P_VALUE` stays missing until all requested proteins have finished; final BH correction includes every valid p-value in the requested analysis. There are no extra checkpoint files beyond `result.rds` and `results.csv`. When checkpointing is enabled, the runner already saves the outputs, so do not call the standalone writer afterward.
 
+Checkpoint messages include completed counts, percentage, elapsed time and an approximate ETA. Elapsed time accumulates active engine time across resumed invocations and excludes the time a run was stopped. The ETA uses completed batches in the current invocation, including batch collection and checkpoint writes, but excluding validation/setup. It can change as fit times or machine load vary. Upstream CSV loading and phenotype/omics preparation are outside the engine timer. Age summaries for completed analytes are retained across checkpoints; input summaries describe the full requested input.
+
 `n_cores` is explicit and defaults to one. Parallel execution uses Unix fork workers. With `output_dir = NULL`, results are collected in memory and returned after fitting, as before.
 
 Version 0.2.0 removes the earlier draft's likelihood-ratio tests, contrast configuration, and individual table exports. Version 0.2.1 retains inference for converged singular fits and flags them. Recreate configurations with the current `pwas_time_spec()` interface and rerun fits to obtain previously withheld inference; existing output directories are not modified.
 
-Pipeline version 0.3.0 adds checkpoint/resume; the model specification remains version 0.2.1.
+Pipeline version 0.3.0 added checkpoint/resume with model specification 0.2.1. Pipeline version 0.4.0 uses model specification 0.3.0, replacing `I(TIME_YEARS^2)` with `TIME_YEARS:I(AGE_C^2)`, and adds age summaries and progress timing. Recreate the specification with the current constructor and use a fresh output directory for this revision. Previous-model checkpoints cannot be resumed, and downstream scripts expecting quadratic time or a different age center must be updated.
 
 ## Command-line runner
 

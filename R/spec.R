@@ -107,7 +107,7 @@ pwas_time_spec <- function(age_center, covariates = list(),
     covariates[[j]] <- declaration[allowed]
   }
   structure(list(
-    version = "0.2.1",
+    version = "0.3.0",
     age_center = as.numeric(age_center),
     covariates = covariates,
     random_effects = random_effects,

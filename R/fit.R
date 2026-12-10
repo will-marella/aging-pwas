@@ -1,6 +1,7 @@
 .pwas_formula <- function(spec, random = TRUE) {
-  terms <- c("TIME_YEARS", "I(TIME_YEARS^2)", "AGE_C", "I(AGE_C^2)",
-             "TIME_YEARS:AGE_C", "FEMALE", names(spec$covariates))
+  terms <- c("TIME_YEARS", "AGE_C", "I(AGE_C^2)",
+             "TIME_YEARS:AGE_C", "TIME_YEARS:I(AGE_C^2)",
+             "FEMALE", names(spec$covariates))
   if (random) terms <- c(terms, if (spec$random_effects == "intercept_slope")
     "(1 + TIME_YEARS | SUBJECT_ID)" else "(1 | SUBJECT_ID)")
   stats::as.formula(paste("RESPONSE ~", paste(terms, collapse = " + ")))
@@ -73,6 +74,9 @@
     coverage$N_VISITS <- as.integer(as.character(coverage$N_VISITS))
   }
   coverage <- cbind(ANALYTE_NAME = rep(analyte, nrow(coverage)), coverage)
+  ages <- .pwas_age_summary(d)
+  age_distribution <- cbind(ANALYTE_NAME = rep(analyte, nrow(ages$distribution)),
+                            ages$distribution)
   exclusions <- data.frame(ANALYTE_NAME = analyte,
     REASON = c("missing_phenotype_covariate", "missing_abundance_after_phenotype_filter",
                "fewer_than_two_retained_visits"),
@@ -110,8 +114,10 @@
     N_DISTINCT_TIMES = length(unique(d$TIME_YEARS)),
     TIME_MIN = if (nrow(d)) min(d$TIME_YEARS) else NA_real_,
     TIME_MAX = if (nrow(d)) max(d$TIME_YEARS) else NA_real_,
-    BASELINE_AGE_MIN = if (nrow(d)) min(d$BASELINE_AGE) else NA_real_,
-    BASELINE_AGE_MAX = if (nrow(d)) max(d$BASELINE_AGE) else NA_real_,
+    BASELINE_AGE_MIN = ages$summary$min, BASELINE_AGE_MAX = ages$summary$max,
+    BASELINE_AGE_Q1 = ages$summary$q1, BASELINE_AGE_MEDIAN = ages$summary$median,
+    BASELINE_AGE_Q3 = ages$summary$q3, BASELINE_AGE_MEAN = ages$summary$mean,
+    BASELINE_AGE_SD = ages$summary$sd,
     FIXED_RANK = rank, N_FIXED = length(terms), FULL_CONVERGED = NA,
     FULL_SINGULAR = NA, RESIDUAL_SD = NA_real_,
     WARNINGS = "", ERROR = detail, WORKER_PID = Sys.getpid(), stringsAsFactors = FALSE)
@@ -168,6 +174,7 @@
   coefficients$STATUS <- status
   qc$STATUS <- status
   list(coefficients = coefficients, model_qc = qc,
-       visit_coverage = coverage, exclusions = exclusions,
+       visit_coverage = coverage, age_distribution = age_distribution,
+       exclusions = exclusions,
        covariance = covariance)
 }

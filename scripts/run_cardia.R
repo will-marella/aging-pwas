@@ -8,7 +8,7 @@ source("../aging-pwas/R/pwas_time.R")
 n_proteins <- 20L
 n_cores <- 2L
 checkpoint_every <- 50L
-output_dir <- "../Results/PWAS_Time_smoke"
+output_dir <- "../Results/PWAS_Time_age_quadratic_smoke"
 
 proteomics <- read_csv(
   "../CARDIA_Proteomics/WTM_CARDIA_Proteomics_analysis_dataset.csv",
@@ -57,7 +57,7 @@ if (!is.null(n_proteins)) omics <- head(omics, n_proteins)
 rm(proteomics)
 
 spec <- pwas_time_spec(
-  age_center = 50,
+  age_center = 40,
   covariates = list(
     RACE = list(type = "factor", timing = "baseline",
                 levels = c("5", "4"), reference = "5")

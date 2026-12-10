@@ -36,6 +36,30 @@
   list(table = table, families = families)
 }
 
+.pwas_duration <- function(seconds) {
+  if (!is.finite(seconds)) return("pending")
+  seconds <- max(0, round(seconds))
+  if (seconds >= 3600) {
+    sprintf("%.0fh %02.0fm %02.0fs", seconds %/% 3600,
+            (seconds %% 3600) %/% 60, seconds %% 60)
+  } else if (seconds >= 60) {
+    sprintf("%.0fm %02.0fs", seconds %/% 60, seconds %% 60)
+  } else sprintf("%.0fs", seconds)
+}
+
+# ETA uses work completed in this invocation, so a resumed run does not credit
+# earlier proteins to the current worker count or include time spent paused.
+.pwas_progress_message <- function(n_completed, n_total, n_started,
+                                   elapsed_seconds, processing_seconds) {
+  n_processed <- n_completed - n_started
+  remaining <- n_total - n_completed
+  eta <- if (remaining == 0L) 0 else if (n_processed > 0L && processing_seconds > 0)
+    processing_seconds / n_processed * remaining else NA_real_
+  paste0("[PWAS_Time] Saved ", n_completed, "/", n_total, " analytes (",
+         sprintf("%.1f", 100 * n_completed / n_total), "%); elapsed ",
+         .pwas_duration(elapsed_seconds), "; ETA ~", .pwas_duration(eta), ".")
+}
+
 run_pwas_time <- function(pheno, omics, spec, preprocessing, n_cores = 1L, verbose = TRUE,
                           output_dir = NULL, checkpoint_every = 50L) {
   for (package in c("lme4", "lmerTest")) if (!requireNamespace(package, quietly = TRUE))
@@ -68,7 +92,7 @@ run_pwas_time <- function(pheno, omics, spec, preprocessing, n_cores = 1L, verbo
     stop("Declared factor coding produces duplicate model coefficient names; rename covariates or levels.", call. = FALSE)
   rm(template)
   n_analytes <- nrow(validated$omics)
-  components <- c("coefficients", "model_qc", "visit_coverage", "exclusions")
+  components <- c("coefficients", "model_qc", "visit_coverage", "age_distribution", "exclusions")
   result <- stats::setNames(vector("list", length(components)), components)
   result$covariance <- list()
   signature <- NULL
@@ -110,7 +134,7 @@ run_pwas_time <- function(pheno, omics, spec, preprocessing, n_cores = 1L, verbo
   n_workers <- min(as.integer(n_cores), length(indices), batch_size)
   if (verbose) message("[PWAS_Time] Fitting ", length(indices), " analytes with ", n_workers, " worker(s).")
   worker <- function(i) .pwas_analyte(i, validated, spec)
-  result$metadata <- list(pipeline_version = "0.3.0", specification = spec,
+  result$metadata <- list(pipeline_version = "0.4.0", specification = spec,
     specification_md5 = .pwas_object_md5(spec), preprocessing = preprocessing,
     input_qc = validated$qc, code = code_metadata,
     fixed_formula = paste(deparse(.pwas_formula(spec, random = FALSE)), collapse = " "),
@@ -125,6 +149,7 @@ run_pwas_time <- function(pheno, omics, spec, preprocessing, n_cores = 1L, verbo
     session_info = capture.output(utils::sessionInfo()))
   class(result) <- c("pwas_time_result", "list")
   batches <- split(indices, ceiling(seq_along(indices) / batch_size))
+  processing_started <- Sys.time()
   for (batch in batches) {
     results <- if (n_workers == 1L) lapply(batch, worker) else
       parallel::mclapply(batch, worker, mc.cores = min(n_workers, length(batch)),
@@ -152,7 +177,12 @@ run_pwas_time <- function(pheno, omics, spec, preprocessing, n_cores = 1L, verbo
       result$metadata$checkpoint <- list(signature = signature, n_completed = nrow(result$model_qc),
         n_total = n_analytes, complete = complete)
       .pwas_write_files(result, output_dir)
-      if (verbose) message("[PWAS_Time] Saved ", nrow(result$model_qc), "/", n_analytes, " analytes.")
+      if (verbose) {
+        now <- Sys.time()
+        message(.pwas_progress_message(nrow(result$model_qc), n_analytes, n_completed,
+          previous_elapsed + as.numeric(difftime(now, started, units = "secs")),
+          as.numeric(difftime(now, processing_started, units = "secs"))))
+      }
     }
   }
   if (verbose) message("[PWAS_Time] Finished in ", round(result$metadata$elapsed_seconds, 1), " seconds; ",

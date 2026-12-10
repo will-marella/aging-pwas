@@ -18,6 +18,26 @@
   value
 }
 
+# Summarize validated baseline ages once per participant, regardless of visits.
+# Analyte filtering must preserve the participant's original baseline age.
+.pwas_age_summary <- function(pheno) {
+  ages <- pheno$BASELINE_AGE[!duplicated(pheno$SUBJECT_ID)]
+  n <- length(ages)
+  quantiles <- if (n) unname(stats::quantile(ages, c(0, .25, .5, .75, 1),
+                                           type = 7)) else rep(NA_real_, 5L)
+  lower <- seq(0, 120, by = 5)
+  counts <- tabulate(as.integer(floor(ages / 5)) + 1L, nbins = length(lower))
+  present <- counts > 0L
+  list(
+    summary = list(n_subjects = n, min = quantiles[1L], q1 = quantiles[2L],
+      median = quantiles[3L], q3 = quantiles[4L], max = quantiles[5L],
+      mean = if (n) mean(ages) else NA_real_,
+      sd = if (n > 1L) stats::sd(ages) else NA_real_),
+    distribution = data.frame(AGE_LOWER = lower[present],
+      AGE_UPPER = lower[present] + 5, N_SUBJECTS = counts[present])
+  )
+}
+
 #' Validate and align analysis-ready longitudinal PWAS inputs.
 #'
 #' The original subject baseline is checked before excluding any observations.
@@ -164,6 +184,7 @@ validate_pwas_inputs <- function(pheno, omics, spec, preprocessing) {
   visit_distribution <- as.data.frame(table(visit_counts), stringsAsFactors = FALSE)
   names(visit_distribution) <- c("n_visits", "n_subjects")
   visit_distribution$n_visits <- as.integer(as.character(visit_distribution$n_visits))
+  ages <- .pwas_age_summary(pheno)
   qc <- list(
     n_input_samples = nrow(pheno),
     n_input_subjects = length(unique(pheno$SUBJECT_ID)),
@@ -175,7 +196,9 @@ validate_pwas_inputs <- function(pheno, omics, spec, preprocessing) {
     n_subjects_one_visit = sum(visit_counts == 1L),
     visit_count_distribution = visit_distribution,
     time_range_years = range(pheno$TIME_YEARS),
-    baseline_age_range_years = range(pheno$BASELINE_AGE)
+    baseline_age_range_years = range(pheno$BASELINE_AGE),
+    baseline_age_summary = ages$summary,
+    baseline_age_distribution = ages$distribution
   )
   list(pheno = pheno, omics = abundance, qc = qc)
 }
