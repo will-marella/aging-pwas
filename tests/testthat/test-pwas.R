@@ -1,5 +1,6 @@
 fixture <- make_synthetic_pwas()
-spec_fixture <- spec
+spec_fixture <- pwas_time_spec(50, covariates = spec$covariates,
+                               model = "age_interactions")
 fit_fixture <- run_pwas_time(fixture$pheno, fixture$omics, spec_fixture,
                              fixture$preprocessing, verbose = FALSE)
 
@@ -9,80 +10,126 @@ run_fixture <- function(pheno = fixture$pheno, omics = fixture$omics,
                 n_cores = cores, verbose = FALSE)
 }
 
-testthat::test_that("synthetic trajectories recover linear and quadratic age variation in slopes", {
+# Independent explicit formulas guard the intended scientific specification.
+direct_formula <- function(model = "age_interactions", random = TRUE) {
+  formula <- if (model == "simple") {
+    RESPONSE ~ TIME_YEARS + I(TIME_YEARS^2) + AGE_C + FEMALE +
+      AGE_C:FEMALE + TIME_YEARS:FEMALE + I(TIME_YEARS^2):FEMALE + SITE
+  } else {
+    RESPONSE ~ TIME_YEARS + I(TIME_YEARS^2) + AGE_C + FEMALE +
+      AGE_C:FEMALE + TIME_YEARS:FEMALE + I(TIME_YEARS^2):FEMALE +
+      TIME_YEARS:AGE_C + I(TIME_YEARS^2):AGE_C +
+      TIME_YEARS:AGE_C:FEMALE + I(TIME_YEARS^2):AGE_C:FEMALE + SITE
+  }
+  if (random) update(formula, . ~ . + (1 + TIME_YEARS | SUBJECT_ID)) else formula
+}
+
+direct_data <- function(protein = 6L, center = 50) {
+  d <- fixture$pheno
+  d$AGE_C <- d$BASELINE_AGE - center
+  d$FEMALE <- factor(d$FEMALE, levels = c(0, 1))
+  contrasts(d$FEMALE) <- contr.treatment(c("0", "1"))
+  d$RESPONSE <- as.numeric(fixture$omics[protein, -1L])
+  d
+}
+
+testthat::test_that("synthetic trajectories recover quadratic time and sex-specific age modification", {
   testthat::expect_true(all(fit_fixture$model_qc$STATUS == "ok"))
   estimate <- merge(fit_fixture$coefficients, fixture$truth,
     by = c("ANALYTE_NAME", "TERM"), suffixes = c("", "_TRUE"))
-  for (term in c("TIME_YEARS", "TIME_YEARS:I(AGE_C^2)", "TIME_YEARS:AGE_C")) {
+  testthat::expect_equal(nrow(estimate), nrow(fixture$truth))
+  tolerances <- c(TIME_YEARS = 0.03, "I(TIME_YEARS^2)" = 0.0015,
+    "TIME_YEARS:AGE_C" = 0.003, "I(TIME_YEARS^2):AGE_C" = 0.0002,
+    "TIME_YEARS:FEMALE1" = 0.04, "I(TIME_YEARS^2):FEMALE1" = 0.002,
+    "TIME_YEARS:AGE_C:FEMALE1" = 0.004,
+    "I(TIME_YEARS^2):AGE_C:FEMALE1" = 0.0003)
+  for (term in names(tolerances)) {
     x <- estimate[estimate$TERM == term, ]
-    tolerance <- switch(term, TIME_YEARS = 0.03, "TIME_YEARS:I(AGE_C^2)" = 0.00015,
-                        "TIME_YEARS:AGE_C" = 0.0015)
-    testthat::expect_lt(max(abs(x$ESTIMATE - x$ESTIMATE_TRUE)), tolerance)
+    testthat::expect_lt(max(abs(x$ESTIMATE - x$ESTIMATE_TRUE)), tolerances[[term]])
+  }
+  # The targeted synthetic age-curvature protein bends in opposite directions
+  # across baseline age for men and women; these require different contrasts.
+  focal <- subset(fit_fixture$sex_effects,
+    ANALYTE_NAME == "synthetic_age_curvature" & EFFECT == "age_time_squared")
+  testthat::expect_gt(focal$ESTIMATE[focal$SEX == "men"], 0)
+  testthat::expect_lt(focal$ESTIMATE[focal$SEX == "women"], 0)
+})
+
+testthat::test_that("both models and sex-specific contrasts agree with independent direct fits", {
+  d <- direct_data()
+  ctrl <- lme4::lmerControl(optimizer = "bobyqa", optCtrl = list(maxfun = 100000L))
+  for (model in c("simple", "age_interactions")) {
+    specification <- pwas_time_spec(50, covariates = spec_fixture$covariates, model = model)
+    result <- run_fixture(omics = fixture$omics[6L, ], specification = specification)
+    direct <- lmerTest::lmer(direct_formula(model), data = d, REML = FALSE, control = ctrl)
+    reported <- result$coefficients
+    beta <- lme4::fixef(direct)
+    V <- as.matrix(stats::vcov(direct))
+    testthat::expect_equal(reported$ESTIMATE, unname(beta[reported$TERM]), tolerance = 1e-7)
+    saved_V <- result$covariance$synthetic_combined
+    testthat::expect_equal(saved_V, V[rownames(saved_V), colnames(saved_V)], tolerance = 1e-7)
+    ct <- summary(direct)$coefficients[reported$TERM, ]
+    testthat::expect_equal(reported$SE, unname(ct[, "Std. Error"]), tolerance = 1e-7)
+    testthat::expect_equal(reported$DF, unname(ct[, "df"]), tolerance = 1e-7)
+    testthat::expect_equal(reported$P_VALUE, unname(ct[, "Pr(>|t|)"]), tolerance = 1e-7)
+    testthat::expect_equal(reported$CI_LOW,
+      reported$ESTIMATE - qt(.975, reported$DF) * reported$SE)
+    testthat::expect_equal(reported$CI_HIGH,
+      reported$ESTIMATE + qt(.975, reported$DF) * reported$SE)
+    testthat::expect_false(any(grepl("AGE_C^2", reported$TERM, fixed = TRUE)))
+    testthat::expect_true("AGE_C:FEMALE1" %in% reported$TERM)
+    testthat::expect_equal(nrow(result$sex_effects), if (model == "simple") 4L else 8L)
+
+    base_terms <- c(time = "TIME_YEARS", time_squared = "I(TIME_YEARS^2)",
+      age_time = "TIME_YEARS:AGE_C", age_time_squared = "I(TIME_YEARS^2):AGE_C")
+    for (i in seq_len(nrow(result$sex_effects))) {
+      row <- result$sex_effects[i, ]
+      base <- base_terms[[row$EFFECT]]
+      L <- setNames(rep(0, length(beta)), names(beta))
+      L[base] <- 1
+      if (row$SEX == "women") L[paste0(base, ":FEMALE1")] <- 1
+      expected <- lmerTest::contest1D(direct, L, ddf = "Satterthwaite", confint = TRUE, level = .95)
+      testthat::expect_equal(row$ESTIMATE, sum(L * beta), tolerance = 1e-8)
+      testthat::expect_equal(row$SE, sqrt(drop(t(L) %*% V %*% L)), tolerance = 1e-8)
+      testthat::expect_equal(row$DF, expected[["df"]], tolerance = 1e-7)
+      testthat::expect_equal(row$P_VALUE, expected[["Pr(>|t|)"]], tolerance = 1e-7)
+      testthat::expect_equal(row$CI_LOW, expected[["lower"]], tolerance = 1e-7)
+      testthat::expect_equal(row$CI_HIGH, expected[["upper"]], tolerance = 1e-7)
+      testthat::expect_true(row$INFERENCE_OK)
+    }
+    # Women's age-curvature coefficient is the sum, not the sex-difference term.
+    if (model == "age_interactions") {
+      women <- subset(result$sex_effects, SEX == "women" & EFFECT == "age_time_squared")
+      testthat::expect_gt(abs(women$ESTIMATE - beta[["I(TIME_YEARS^2):AGE_C:FEMALE1"]]), 1e-4)
+    }
   }
 })
 
-testthat::test_that("estimates, covariance, and coefficient inference agree with an independent direct fit", {
-  d <- fixture$pheno
-  d$AGE_C <- d$BASELINE_AGE - 50
-  d$FEMALE <- factor(d$FEMALE, levels = c(0, 1))
-  d$RESPONSE <- as.numeric(fixture$omics[6L, -1L])
-  ctrl <- lme4::lmerControl(optimizer = "bobyqa", optCtrl = list(maxfun = 100000L))
-  direct <- lmerTest::lmer(RESPONSE ~ TIME_YEARS + AGE_C + I(AGE_C^2) +
-    TIME_YEARS:AGE_C + TIME_YEARS:I(AGE_C^2) + FEMALE + SITE + (1 + TIME_YEARS | SUBJECT_ID),
-    data = d, REML = FALSE, control = ctrl)
-  reported <- subset(fit_fixture$coefficients, ANALYTE_NAME == "synthetic_combined")
-  testthat::expect_equal(reported$ESTIMATE, unname(lme4::fixef(direct)[reported$TERM]), tolerance = 1e-7)
-  V <- fit_fixture$covariance$synthetic_combined
-  testthat::expect_equal(V, as.matrix(stats::vcov(direct))[rownames(V), colnames(V)], tolerance = 1e-7)
-  ct <- summary(direct)$coefficients[reported$TERM, ]
-  testthat::expect_equal(reported$SE, unname(ct[, "Std. Error"]), tolerance = 1e-7)
-  testthat::expect_equal(reported$DF, unname(ct[, "df"]), tolerance = 1e-7)
-  testthat::expect_equal(reported$P_VALUE, unname(ct[, "Pr(>|t|)"]), tolerance = 1e-7)
-  testthat::expect_equal(reported$CI_LOW,
-    reported$ESTIMATE - qt(.975, reported$DF) * reported$SE)
-  testthat::expect_equal(reported$CI_HIGH,
-    reported$ESTIMATE + qt(.975, reported$DF) * reported$SE)
-})
-
-testthat::test_that("centering at 40 directly estimates the age-40 slope without changing fitted means", {
-  specification <- pwas_time_spec(40, covariates = spec_fixture$covariates)
+testthat::test_that("centering at 40 estimates age-40 slope and curvature without changing fitted means", {
+  specification <- pwas_time_spec(40, covariates = spec_fixture$covariates,
+                                  model = "age_interactions")
   result <- run_fixture(omics = fixture$omics[6L, ], specification = specification)
   reported <- result$coefficients
   testthat::expect_equal(result$metadata$specification$age_center, 40)
-  testthat::expect_equal(result$metadata$specification$version, "0.3.0")
-  testthat::expect_false("I(TIME_YEARS^2)" %in% reported$TERM)
-  testthat::expect_true("TIME_YEARS:I(AGE_C^2)" %in% reported$TERM)
-
-  d <- fixture$pheno
-  d$AGE_C <- d$BASELINE_AGE - 40
-  d$FEMALE <- factor(d$FEMALE, levels = c(0, 1))
-  d$RESPONSE <- as.numeric(fixture$omics[6L, -1L])
-  direct <- lmerTest::lmer(
-    RESPONSE ~ TIME_YEARS + AGE_C + I(AGE_C^2) + TIME_YEARS:AGE_C +
-      TIME_YEARS:I(AGE_C^2) + FEMALE + SITE + (1 + TIME_YEARS | SUBJECT_ID),
-    data = d, REML = FALSE,
-    # Preserve original predictor units when comparing age-center parameterizations.
-    control = lme4::lmerControl(optimizer = "bobyqa", optCtrl = list(maxfun = 100000L),
-                                check.scaleX = "ignore"))
-  ct <- summary(direct, ddf = "Satterthwaite")$coefficients["TIME_YEARS", ]
-  slope40 <- subset(reported, TERM == "TIME_YEARS")
-  testthat::expect_equal(slope40$ESTIMATE, unname(ct["Estimate"]), tolerance = 1e-7)
-  testthat::expect_equal(slope40$SE, unname(ct["Std. Error"]), tolerance = 1e-7)
-  testthat::expect_equal(slope40$P_VALUE, unname(ct["Pr(>|t|)"]), tolerance = 1e-7)
+  testthat::expect_equal(result$metadata$specification$version, "0.4.0")
+  testthat::expect_true("I(TIME_YEARS^2)" %in% reported$TERM)
+  testthat::expect_false(any(grepl("AGE_C^2", reported$TERM, fixed = TRUE)))
 
   original <- subset(fit_fixture$coefficients, ANALYTE_NAME == "synthetic_combined")
   beta50 <- stats::setNames(original$ESTIMATE, original$TERM)
   beta40 <- stats::setNames(reported$ESTIMATE, reported$TERM)
   V50 <- fit_fixture$covariance$synthetic_combined
-  L <- stats::setNames(rep(0, length(beta50)), names(beta50))
-  L[c("TIME_YEARS", "TIME_YEARS:AGE_C", "TIME_YEARS:I(AGE_C^2)")] <- c(1, -10, 100)
-  testthat::expect_equal(slope40$ESTIMATE, sum(L * beta50), tolerance = 1e-5)
-  testthat::expect_equal(slope40$SE, sqrt(drop(t(L) %*% V50[names(L), names(L)] %*% L)),
-                         tolerance = 1e-5)
-  fixed <- ~ TIME_YEARS * (AGE_C + I(AGE_C^2)) + FEMALE + SITE
-  X40 <- model.matrix(fixed, d)
-  d$AGE_C <- d$BASELINE_AGE - 50
-  X50 <- model.matrix(fixed, d)
+  for (term in c("TIME_YEARS", "I(TIME_YEARS^2)")) {
+    at40 <- subset(reported, TERM == term)
+    L <- stats::setNames(rep(0, length(beta50)), names(beta50))
+    L[c(term, paste0(term, ":AGE_C"))] <- c(1, -10)
+    testthat::expect_equal(at40$ESTIMATE, sum(L * beta50), tolerance = 1e-5)
+    testthat::expect_equal(at40$SE, sqrt(drop(t(L) %*% V50[names(L), names(L)] %*% L)),
+                           tolerance = 1e-5)
+  }
+  fixed <- direct_formula(random = FALSE)
+  X40 <- model.matrix(fixed, direct_data(center = 40))
+  X50 <- model.matrix(fixed, direct_data(center = 50))
   testthat::expect_equal(drop(X40[, names(beta40)] %*% beta40),
                          drop(X50[, names(beta50)] %*% beta50), tolerance = 1e-5)
 })
@@ -121,7 +168,7 @@ testthat::test_that("sample order and session contrast options cannot change the
   o <- fixture$omics[, c(1L, sample(seq.int(2L, ncol(fixture$omics))))]
   old <- options(contrasts = c("contr.sum", "contr.poly")); on.exit(options(old))
   reordered <- run_fixture(p, o)
-  for (component in c("coefficients", "exclusions", "covariance", "age_distribution"))
+  for (component in c("coefficients", "sex_effects", "exclusions", "covariance", "age_distribution"))
     testthat::expect_equal(reordered[[component]], fit_fixture[[component]], tolerance = 1e-10)
 })
 
@@ -195,28 +242,42 @@ testthat::test_that("all-missing and constant analytes remain in every fit ledge
   testthat::expect_true(all(is.na(tail(exported[["TIME_YEARS__P_VALUE"]], 2))))
 })
 
-testthat::test_that("two common visits support the fixed model but not random intercepts and slopes", {
+testthat::test_that("two common visits cannot identify quadratic time", {
   p <- subset(fixture$pheno, TIME_YEARS %in% c(0, 10))
+  o <- fixture$omics[1L, c("ANALYTE_NAME", p$SAMPLE_ID)]
+  for (model in c("simple", "age_interactions")) {
+    for (random in c("intercept_slope", "intercept")) {
+      specification <- pwas_time_spec(50, covariates = spec_fixture$covariates,
+                                       random_effects = random, model = model)
+      result <- run_fixture(p, o, specification = specification)
+      testthat::expect_lt(result$model_qc$FIXED_RANK, result$model_qc$N_FIXED)
+      testthat::expect_equal(result$model_qc$STATUS, "rank_deficient")
+      testthat::expect_true(all(is.na(result$coefficients$P_VALUE)))
+      testthat::expect_true(all(is.na(result$sex_effects$P_VALUE)))
+    }
+  }
+})
+
+testthat::test_that("two varying visits may identify fixed terms but cannot support random slopes", {
+  p <- subset(fixture$pheno, TIME_YEARS %in% c(0, 10))
+  p$TIME_YEARS[p$TIME_YEARS > 0] <- rep(c(8, 12, 16), length.out = 160L)
   o <- fixture$omics[1L, c("ANALYTE_NAME", p$SAMPLE_ID)]
   result <- run_fixture(p, o)
   testthat::expect_equal(result$model_qc$FIXED_RANK, result$model_qc$N_FIXED)
   testthat::expect_equal(result$model_qc$STATUS, "insufficient_random_effect_observations")
   testthat::expect_true(all(is.na(result$coefficients$P_VALUE)))
-  intercept_spec <- pwas_time_spec(50, covariates = spec_fixture$covariates,
-                                   random_effects = "intercept")
-  intercept_result <- run_fixture(p, o, specification = intercept_spec)
-  testthat::expect_true(all(intercept_result$coefficients$INFERENCE_OK))
+  testthat::expect_true(all(is.na(result$sex_effects$P_VALUE)))
 })
 
 testthat::test_that("singular random slopes retain direct-fit inference and BH adjustment with flags", {
   p <- fixture$pheno
   t <- p$TIME_YEARS
   i <- rep(seq_len(160), each = 4)
-  y <- sin(i) + .04 * t + rep(c(.2, -.2, -.2, .2), 160) * (-1)^i
+  y <- sin(i) + .04 * t + rep(c(-1, 3, -3, 1), 160) * (.07 + .02 * sin(i))
   o <- fixture$omics[1:2, ]; o[1L, -1L] <- y
   result <- testthat::expect_message(
     run_pwas_time(p, o, spec_fixture, fixture$preprocessing),
-    "2/2 analytes have complete inference")
+    "2/2 analytes have complete coefficient inference")
   testthat::expect_equal(result$model_qc$FULL_SINGULAR, c(TRUE, FALSE))
   testthat::expect_equal(result$model_qc$STATUS, c("singular", "ok"))
   reported <- subset(result$coefficients, ANALYTE_NAME == o$ANALYTE_NAME[1L])
@@ -229,8 +290,7 @@ testthat::test_that("singular random slopes retain direct-fit inference and BH a
   d$FEMALE <- factor(d$FEMALE, levels = c(0, 1))
   d$RESPONSE <- y
   direct <- suppressMessages(lmerTest::lmer(
-    RESPONSE ~ TIME_YEARS + AGE_C + I(AGE_C^2) +
-      TIME_YEARS:AGE_C + TIME_YEARS:I(AGE_C^2) + FEMALE + SITE + (1 + TIME_YEARS | SUBJECT_ID),
+    direct_formula(),
     data = d, REML = FALSE,
     control = lme4::lmerControl(optimizer = "bobyqa", optCtrl = list(maxfun = 100000L))))
   testthat::expect_true(lme4::isSingular(direct))
@@ -266,6 +326,12 @@ testthat::test_that("each BH family uses exactly its valid p values", {
     tab <- subset(fit_fixture$coefficients, TERM == term)
     testthat::expect_equal(tab$BH_P_VALUE, p.adjust(tab$P_VALUE, "BH"))
   }
+  for (sex in unique(fit_fixture$sex_effects$SEX)) {
+    for (effect in unique(fit_fixture$sex_effects$EFFECT)) {
+      tab <- subset(fit_fixture$sex_effects, SEX == sex & EFFECT == effect)
+      testthat::expect_equal(tab$BH_P_VALUE, p.adjust(tab$P_VALUE, "BH"))
+    }
+  }
 })
 
 with_fit_override <- function(replacement, expr) {
@@ -275,6 +341,51 @@ with_fit_override <- function(replacement, expr) {
   on.exit(assign(".pwas_fit", original, envir = env))
   force(expr)
 }
+
+testthat::test_that("paired models share retained observations and resume independent checkpoints", {
+  out <- tempfile("pwas-model-pair-")
+  on.exit(unlink(out, recursive = TRUE))
+  o <- fixture$omics[1:2, ]
+  o[1L, 2L] <- NA_real_
+  o[2L, 6:8] <- NA_real_
+  original <- .pwas_fit
+  calls <- 0L
+  counting <- function(formula, data) {
+    calls <<- calls + 1L
+    original(formula, data)
+  }
+  run <- function() run_pwas_time_models(fixture$pheno, o, spec_fixture,
+    fixture$preprocessing, verbose = FALSE, output_dir = out, checkpoint_every = 1L)
+  paired <- with_fit_override(counting, run())
+  testthat::expect_equal(calls, 4L)
+  testthat::expect_named(paired, c("simple", "age_interactions"))
+  testthat::expect_setequal(list.files(out), c("simple", "age_interactions"))
+  for (component in c("exclusions", "visit_coverage", "age_distribution"))
+    testthat::expect_equal(paired$simple[[component]], paired$age_interactions[[component]])
+  for (field in c("ANALYTE_NAME", "N_OBS", "N_SUBJECTS", "N_SUBJECTS_WITH_BASELINE"))
+    testthat::expect_equal(paired$simple$model_qc[[field]], paired$age_interactions$model_qc[[field]])
+  testthat::expect_equal(paired$age_interactions$model_qc$N_FIXED - paired$simple$model_qc$N_FIXED,
+                         rep(4L, 2))
+  for (model in names(paired)) {
+    result <- paired[[model]]
+    testthat::expect_equal(result$metadata$specification$model, model)
+    testthat::expect_true(result$metadata$checkpoint$complete)
+    testthat::expect_setequal(list.files(file.path(out, model)), c("result.rds", "results.csv"))
+    for (sex in unique(result$sex_effects$SEX)) {
+      for (effect in unique(result$sex_effects$EFFECT)) {
+        rows <- subset(result$sex_effects, SEX == sex & EFFECT == effect)
+        testthat::expect_equal(rows$BH_P_VALUE, p.adjust(rows$P_VALUE, "BH"))
+      }
+    }
+  }
+  calls <- 0L
+  resumed <- with_fit_override(counting, run())
+  testthat::expect_equal(calls, 0L)
+  testthat::expect_equal(resumed, paired)
+  testthat::expect_error(run_pwas_time_models(fixture$pheno, o, spec_fixture,
+    fixture$preprocessing, verbose = FALSE, output_dir = file.path(out, "simple")),
+    "contains single-model results")
+})
 
 testthat::test_that("each eligible protein gets exactly one full-model fit", {
   original <- .pwas_fit
@@ -289,7 +400,8 @@ testthat::test_that("each eligible protein gets exactly one full-model fit", {
   testthat::expect_false(any(c("tests", "contrasts") %in% names(result)))
   testthat::expect_false(any(c("contrasts", "contrast_inference", "association_inference") %in%
                              names(result$metadata$specification)))
-  testthat::expect_equal(result$metadata$inference, list(coefficients = "Satterthwaite t"))
+  testthat::expect_equal(result$metadata$inference, list(coefficients = "Satterthwaite t",
+    sex_effects = "Satterthwaite t contrasts"))
 })
 
 testthat::test_that("nonconvergence remains distinct from singularity and withholds inference", {
@@ -304,6 +416,8 @@ testthat::test_that("nonconvergence remains distinct from singularity and withho
   testthat::expect_false(result$model_qc$FULL_CONVERGED)
   testthat::expect_false(result$model_qc$FULL_SINGULAR)
   testthat::expect_true(all(is.na(result$coefficients$P_VALUE)))
+  testthat::expect_true(all(is.na(result$sex_effects$P_VALUE)))
+  testthat::expect_true(all(is.na(result$sex_effects$BH_P_VALUE)))
 })
 
 testthat::test_that("input errors are explicit and do not reveal identifiers", {
@@ -324,7 +438,7 @@ testthat::test_that("input errors are explicit and do not reveal identifiers", {
   p <- fixture$pheno; p$SITE <- as.character(p$SITE); p$SITE[1L] <- "UNKNOWN"
   check(p = p, pattern = "undeclared label")
   testthat::expect_error(pwas_time_spec(50, covariates = list(TIME_YEARS = list(type = "numeric", timing = "baseline"))), "reserved")
-  for (name in c(".", "...", "..1")) {
+  for (name in c(".", "...", "..1", "SEX_men__time")) {
     declaration <- stats::setNames(list(list(type = "numeric", timing = "time_varying")), name)
     testthat::expect_error(pwas_time_spec(50, covariates = declaration), "reserved")
   }
@@ -332,10 +446,18 @@ testthat::test_that("input errors are explicit and do not reveal identifiers", {
   testthat::expect_error(run_fixture(specification = s), "Fixed specification policies")
   testthat::expect_error(run_pwas_time(fixture$pheno, fixture$omics, spec_fixture, list()), "preprocessing requires")
   testthat::expect_error(run_fixture(cores = 0), "positive integer")
+  for (model in list("unknown", NA_character_, c("simple", "age_interactions")))
+    testthat::expect_error(pwas_time_spec(50, model = model), "model must be")
   p <- fixture$pheno; p$SITEB <- rep(seq_len(160), each = 4)
   s <- pwas_time_spec(50, covariates = c(spec_fixture$covariates,
     list(SITEB = list(type = "numeric", timing = "baseline"))))
   testthat::expect_error(run_fixture(p, specification = s), "duplicate model coefficient names")
+  p <- fixture$pheno
+  p$SEX <- ifelse(p$FEMALE == 1L, "_men__time", "reference")
+  s <- pwas_time_spec(50, covariates = c(spec_fixture$covariates,
+    list(SEX = list(type = "factor", timing = "baseline",
+                    levels = c("reference", "_men__time"), reference = "reference"))))
+  testthat::expect_error(run_fixture(p, specification = s), "reserved SEX_ coefficient names")
   p <- fixture$pheno; p$SAMPLE_ID[1L] <- "secret_example_identifier"
   error <- tryCatch(run_fixture(p), error = conditionMessage)
   testthat::expect_false(grepl("secret_example_identifier", error, fixed = TRUE))
@@ -347,6 +469,7 @@ testthat::test_that("serialization is inspectable and cannot overwrite earlier r
   # The CSV must align by analyte and term even if coefficient rows are reordered.
   shuffled <- fit_fixture
   shuffled$coefficients <- shuffled$coefficients[rev(seq_len(nrow(shuffled$coefficients))), ]
+  shuffled$sex_effects <- shuffled$sex_effects[rev(seq_len(nrow(shuffled$sex_effects))), ]
   paths <- write_pwas_time(shuffled, out)
   testthat::expect_true(all(file.exists(paths)))
   testthat::expect_setequal(list.files(out), c("result.rds", "results.csv"))
@@ -362,6 +485,16 @@ testthat::test_that("serialization is inspectable and cannot overwrite earlier r
     for (field in c("ESTIMATE", "SE", "DF", "CI_LOW", "CI_HIGH", "P_VALUE", "BH_P_VALUE", "INFERENCE_OK"))
       testthat::expect_equal(exported[[paste0(term, "__", field)]], rows[[field]], tolerance = 1e-12)
   }
+  for (sex in unique(fit_fixture$sex_effects$SEX)) {
+    for (effect in unique(fit_fixture$sex_effects$EFFECT)) {
+      rows <- subset(fit_fixture$sex_effects, SEX == sex & EFFECT == effect)
+      rows <- rows[match(exported$ANALYTE_NAME, rows$ANALYTE_NAME), ]
+      for (field in c("ESTIMATE", "SE", "DF", "CI_LOW", "CI_HIGH", "P_VALUE",
+                      "BH_P_VALUE", "INFERENCE_OK", "STATUS"))
+        testthat::expect_equal(exported[[paste0("SEX_", sex, "__", effect, "__", field)]],
+                               rows[[field]], tolerance = 1e-12)
+    }
+  }
   testthat::expect_error(write_pwas_time(fit_fixture, out), "not empty")
   text <- paste(capture.output(dput(restored)), collapse = "\n")
   testthat::expect_false(grepl("synthetic_person_|synthetic_sample_", text))
@@ -374,7 +507,7 @@ testthat::test_that("parallel fitting uses distinct workers and reproduces seria
   result <- run_fixture(cores = 2L)
   testthat::expect_equal(length(result$metadata$observed_worker_pids), 2L)
   testthat::expect_false(Sys.getpid() %in% result$metadata$observed_worker_pids)
-  for (component in c("coefficients", "covariance", "age_distribution"))
+  for (component in c("coefficients", "sex_effects", "covariance", "age_distribution"))
     testthat::expect_equal(result[[component]], fit_fixture[[component]], tolerance = 1e-10)
 })
 
@@ -404,14 +537,19 @@ testthat::test_that("interrupted runs resume from saved proteins and finalize BH
                          fit_fixture$metadata$input_qc$baseline_age_summary)
   testthat::expect_true(all(is.finite(partial$coefficients$P_VALUE)))
   testthat::expect_true(all(is.na(partial$coefficients$BH_P_VALUE)))
+  testthat::expect_true(all(is.finite(partial$sex_effects$P_VALUE)))
+  testthat::expect_true(all(is.na(partial$sex_effects$BH_P_VALUE)))
   csv <- read.csv(file.path(out, "results.csv"), check.names = FALSE)
   testthat::expect_equal(nrow(csv), 2L)
   testthat::expect_true(all(is.na(csv[["TIME_YEARS__BH_P_VALUE"]])))
+  testthat::expect_true(all(is.na(csv[["SEX_women__age_time_squared__BH_P_VALUE"]])))
 
   saved_hashes <- tools::md5sum(list.files(out, full.names = TRUE))
   altered <- fixture$omics; altered[1, 2] <- altered[1, 2] + 1
   testthat::expect_error(run(o = altered), "Checkpoint inputs")
   altered_spec <- spec_fixture; altered_spec$age_center <- 45
+  testthat::expect_error(run(s = altered_spec), "Checkpoint inputs")
+  altered_spec <- spec_fixture; altered_spec$model <- "simple"
   testthat::expect_error(run(s = altered_spec), "Checkpoint inputs")
   altered_preprocessing <- fixture$preprocessing
   altered_preprocessing$normalization <- "Changed normalization"
@@ -426,7 +564,7 @@ testthat::test_that("interrupted runs resume from saved proteins and finalize BH
   resumed <- with_fit_override(counting, run())
   testthat::expect_equal(calls, 4L)
   testthat::expect_true(resumed$metadata$checkpoint$complete)
-  for (component in c("coefficients", "covariance", "exclusions", "visit_coverage", "age_distribution", "multiplicity"))
+  for (component in c("coefficients", "sex_effects", "covariance", "exclusions", "visit_coverage", "age_distribution", "multiplicity"))
     testthat::expect_equal(resumed[[component]], fit_fixture[[component]], tolerance = 1e-10)
   testthat::expect_equal(readRDS(file.path(out, "result.rds")), resumed)
   testthat::expect_setequal(list.files(out, all.files = TRUE, no.. = TRUE), c("result.rds", "results.csv"))
@@ -464,7 +602,7 @@ testthat::test_that("parallel checkpoints preserve results and report progress w
   testthat::expect_true(result$metadata$checkpoint$complete)
   testthat::expect_gte(length(result$metadata$observed_worker_pids), 2L)
   testthat::expect_false(Sys.getpid() %in% result$metadata$observed_worker_pids)
-  for (component in c("coefficients", "covariance", "age_distribution"))
+  for (component in c("coefficients", "sex_effects", "covariance", "age_distribution"))
     testthat::expect_equal(result[[component]], fit_fixture[[component]], tolerance = 1e-10)
   progress <- messages[grepl("[PWAS_Time] Saved ", messages, fixed = TRUE)]
   testthat::expect_length(progress, 2L)

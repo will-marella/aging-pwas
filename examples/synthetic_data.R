@@ -30,17 +30,23 @@ make_synthetic_pwas <- function(n_subjects = 160L, seed = 20260905L) {
 
   effects <- data.frame(
     ANALYTE_NAME = c("synthetic_null", "synthetic_linear_positive",
-                     "synthetic_linear_negative", "synthetic_age_curvature",
+                     "synthetic_quadratic_time", "synthetic_age_curvature",
                      "synthetic_age_interaction", "synthetic_combined"),
     intercept = c(2, 3, 4, 5, 6, 7),
     linear = c(0, 0.08, -0.08, -0.07, 0, 0.03),
-    quadratic_age_interaction = c(0, 0, 0, 0.0006, 0, 0.0004),
-    interaction = c(0, 0, 0, 0, 0.007, -0.005),
+    quadratic = c(0, 0, 0.006, -0.002, 0, 0.002),
+    age_time = c(0, 0, 0, 0, 0.007, -0.005),
+    age_time_squared = c(0, 0, 0, 0.0006, 0, 0.0004),
+    sex_time = c(0, 0, 0.04, 0, 0, 0.02),
+    sex_time_squared = c(0, 0, -0.003, 0, 0, -0.001),
+    sex_age_time = c(0, 0, 0, 0, -0.004, 0.003),
+    sex_age_time_squared = c(0, 0, 0, -0.0009, 0, -0.0006),
     stringsAsFactors = FALSE
   )
   age_centered <- pheno$BASELINE_AGE - 50
-  baseline_terms <- 0.04 * age_centered + 0.001 * age_centered^2 +
-    0.15 * pheno$FEMALE + 0.12 * (pheno$SITE == "B") -
+  baseline_terms <- 0.04 * age_centered +
+    0.15 * pheno$FEMALE + 0.01 * age_centered * pheno$FEMALE +
+    0.12 * (pheno$SITE == "B") -
     0.10 * (pheno$SITE == "C")
   abundance <- matrix(NA_real_, nrow = nrow(effects), ncol = nrow(pheno))
   truth_rows <- vector("list", nrow(effects))
@@ -51,19 +57,28 @@ make_synthetic_pwas <- function(n_subjects = 160L, seed = 20260905L) {
     random_slope <- rnorm(n_subjects, sd = 0.05)
     abundance[j, ] <- effects$intercept[j] + baseline_terms +
       effects$linear[j] * pheno$TIME_YEARS +
-      effects$quadratic_age_interaction[j] * pheno$TIME_YEARS * age_centered^2 +
-      effects$interaction[j] * pheno$TIME_YEARS * age_centered +
+      effects$quadratic[j] * pheno$TIME_YEARS^2 +
+      effects$age_time[j] * pheno$TIME_YEARS * age_centered +
+      effects$age_time_squared[j] * pheno$TIME_YEARS^2 * age_centered +
+      effects$sex_time[j] * pheno$TIME_YEARS * pheno$FEMALE +
+      effects$sex_time_squared[j] * pheno$TIME_YEARS^2 * pheno$FEMALE +
+      effects$sex_age_time[j] * pheno$TIME_YEARS * age_centered * pheno$FEMALE +
+      effects$sex_age_time_squared[j] * pheno$TIME_YEARS^2 * age_centered * pheno$FEMALE +
       random_intercept[subject_index] +
       random_slope[subject_index] * pheno$TIME_YEARS +
       rnorm(nrow(pheno), sd = 0.2)
     truth_rows[[j]] <- data.frame(
       ANALYTE_NAME = effects$ANALYTE_NAME[j],
-      TERM = c("(Intercept)", "TIME_YEARS", "TIME_YEARS:I(AGE_C^2)",
-               "AGE_C", "I(AGE_C^2)", "FEMALE1", "SITEB", "SITEC",
-               "TIME_YEARS:AGE_C"),
+      TERM = c("(Intercept)", "TIME_YEARS", "I(TIME_YEARS^2)",
+               "AGE_C", "FEMALE1", "SITEB", "SITEC", "AGE_C:FEMALE1",
+               "TIME_YEARS:FEMALE1", "I(TIME_YEARS^2):FEMALE1",
+               "TIME_YEARS:AGE_C", "I(TIME_YEARS^2):AGE_C",
+               "TIME_YEARS:AGE_C:FEMALE1", "I(TIME_YEARS^2):AGE_C:FEMALE1"),
       ESTIMATE = c(effects$intercept[j], effects$linear[j],
-                   effects$quadratic_age_interaction[j], 0.04, 0.001, 0.15, 0.12, -0.10,
-                   effects$interaction[j]),
+                   effects$quadratic[j], 0.04, 0.15, 0.12, -0.10, 0.01,
+                   effects$sex_time[j], effects$sex_time_squared[j],
+                   effects$age_time[j], effects$age_time_squared[j],
+                   effects$sex_age_time[j], effects$sex_age_time_squared[j]),
       stringsAsFactors = FALSE
     )
   }

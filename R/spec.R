@@ -19,14 +19,20 @@
 #'
 #' Baseline age is centered at a required, shared constant. Additional covariates
 #' have explicit numeric, logical, or factor types and baseline/time-varying
-#' timing. Factor declarations require levels and a reference level.
+#' timing. Factor declarations require levels and a reference level. Both models
+#' use quadratic time and sex-specific baseline-age and time effects; the
+#' age_interactions model also lets baseline age modify the time trajectory.
 pwas_time_spec <- function(age_center, covariates = list(),
                            random_effects = "intercept_slope",
                            min_subjects = 20L,
-                           confidence_level = 0.95) {
+                           confidence_level = 0.95, model = "simple") {
   if (missing(age_center) || !.pwas_is_numeric(age_center) ||
       length(age_center) != 1L || !is.finite(age_center)) {
     stop("age_center must be one finite numeric value.", call. = FALSE)
+  }
+  if (!is.character(model) || length(model) != 1L || is.na(model) ||
+      !model %in% c("simple", "age_interactions")) {
+    stop("model must be 'simple' or 'age_interactions'.", call. = FALSE)
   }
   if (!is.character(random_effects) || length(random_effects) != 1L ||
       is.na(random_effects) ||
@@ -57,6 +63,7 @@ pwas_time_spec <- function(age_center, covariates = list(),
   if (length(covariates) &&
       (any(make.names(covariate_names) != covariate_names) ||
        any(covariate_names %in% reserved) ||
+       any(grepl("^SEX_", covariate_names)) ||
        any(grepl("^\\.\\.[0-9]+$", covariate_names)))) {
     stop("Covariate names must be syntactic R names and cannot use reserved fields.",
          call. = FALSE)
@@ -107,7 +114,8 @@ pwas_time_spec <- function(age_center, covariates = list(),
     covariates[[j]] <- declaration[allowed]
   }
   structure(list(
-    version = "0.3.0",
+    version = "0.4.0",
+    model = model,
     age_center = as.numeric(age_center),
     covariates = covariates,
     random_effects = random_effects,
@@ -128,7 +136,7 @@ pwas_time_spec <- function(age_center, covariates = list(),
   if (!inherits(spec, "pwas_time_spec") || !.pwas_named_list(spec)) {
     stop("spec must be constructed with pwas_time_spec().", call. = FALSE)
   }
-  editable <- c("age_center", "covariates", "random_effects", "min_subjects",
+  editable <- c("age_center", "model", "covariates", "random_effects", "min_subjects",
                 "confidence_level")
   fixed <- c("version", "time_unit", "min_visits_per_subject", "fit_method",
              "coefficient_inference", "singular_policy", "convergence_policy",

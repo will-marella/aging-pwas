@@ -11,7 +11,7 @@ if (length(args) > 2L) {
        call. = FALSE)
 }
 output_dir <- if (length(args) >= 1L) args[[1L]] else
-  file.path(repo_root, "outputs", "synthetic")
+  file.path(repo_root, "outputs", "synthetic_two_models")
 n_cores <- if (length(args) >= 2L) suppressWarnings(as.numeric(args[[2L]])) else 1L
 if (length(n_cores) != 1L || !is.finite(n_cores) || n_cores < 1 ||
     n_cores > .Machine$integer.max || n_cores != as.integer(n_cores)) {
@@ -28,10 +28,10 @@ config$pwas_time_spec <- pwas_time_spec
 sys.source(file.path(repo_root, "specs", "synthetic.R"), envir = config)
 synthetic <- make_synthetic_pwas()
 stopifnot(identical(synthetic$preprocessing, config$preprocessing))
-result <- run_pwas_time(synthetic$pheno, synthetic$omics, config$spec,
-                        synthetic$preprocessing, n_cores = as.integer(n_cores))
-print(summarize_pwas_time(result))
-write_pwas_time(result, output_dir)
+results <- run_pwas_time_models(synthetic$pheno, synthetic$omics, config$spec,
+                               synthetic$preprocessing, n_cores = as.integer(n_cores),
+                               output_dir = output_dir)
+print(lapply(results, summarize_pwas_time))
 saveRDS(synthetic$pheno, file.path(output_dir, "synthetic_pheno.rds"))
 saveRDS(synthetic$omics, file.path(output_dir, "synthetic_omics.rds"))
 write.csv(synthetic$truth, file.path(output_dir, "synthetic_truth.csv"),

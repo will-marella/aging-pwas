@@ -1,7 +1,11 @@
 .pwas_formula <- function(spec, random = TRUE) {
-  terms <- c("TIME_YEARS", "AGE_C", "I(AGE_C^2)",
-             "TIME_YEARS:AGE_C", "TIME_YEARS:I(AGE_C^2)",
-             "FEMALE", names(spec$covariates))
+  terms <- c("TIME_YEARS", "I(TIME_YEARS^2)", "AGE_C", "FEMALE",
+             "AGE_C:FEMALE", "TIME_YEARS:FEMALE", "I(TIME_YEARS^2):FEMALE")
+  if (spec$model == "age_interactions") {
+    terms <- c(terms, "TIME_YEARS:AGE_C", "I(TIME_YEARS^2):AGE_C",
+               "TIME_YEARS:AGE_C:FEMALE", "I(TIME_YEARS^2):AGE_C:FEMALE")
+  }
+  terms <- c(terms, names(spec$covariates))
   if (random) terms <- c(terms, if (spec$random_effects == "intercept_slope")
     "(1 + TIME_YEARS | SUBJECT_ID)" else "(1 | SUBJECT_ID)")
   stats::as.formula(paste("RESPONSE ~", paste(terms, collapse = " + ")))
@@ -46,6 +50,66 @@
   data.frame(ANALYTE_NAME = analyte, TERM = terms, ESTIMATE = NA_real_, SE = NA_real_,
     DF = NA_real_, CI_LOW = NA_real_, CI_HIGH = NA_real_, P_VALUE = NA_real_,
     INFERENCE_OK = FALSE, STATUS = status, stringsAsFactors = FALSE)
+}
+
+# Report sex-specific trajectory coefficients while the fitted model retains the
+# variance-parameter derivatives required for Satterthwaite contrast inference.
+.pwas_sex_effects <- function(analyte, spec, fit, status, beta = NULL, covariance = NULL) {
+  components <- list(time = "TIME_YEARS", time_squared = "I(TIME_YEARS^2)")
+  if (spec$model == "age_interactions") {
+    components$age_time <- c("TIME_YEARS", "AGE_C")
+    components$age_time_squared <- c("I(TIME_YEARS^2)", "AGE_C")
+  }
+  effects <- names(components)
+  rows <- data.frame(ANALYTE_NAME = analyte,
+    SEX = rep(c("men", "women"), each = length(effects)),
+    EFFECT = rep(effects, times = 2L), ESTIMATE = NA_real_, SE = NA_real_,
+    DF = NA_real_, CI_LOW = NA_real_, CI_HIGH = NA_real_, P_VALUE = NA_real_,
+    INFERENCE_OK = FALSE, STATUS = status, stringsAsFactors = FALSE)
+  if (is.null(beta) || is.null(covariance)) return(rows)
+  # R may reorder interaction names. Match their components, not their spelling.
+  term_parts <- strsplit(names(beta), ":", fixed = TRUE)
+  find_term <- function(parts) {
+    which(vapply(term_parts, function(term) setequal(term, parts), logical(1L)))
+  }
+  for (j in seq_len(nrow(rows))) {
+    parts <- components[[rows$EFFECT[j]]]
+    base <- find_term(parts)
+    interaction <- if (rows$SEX[j] == "women") find_term(c(parts, "FEMALE1")) else integer()
+    if (length(base) != 1L || (rows$SEX[j] == "women" && length(interaction) != 1L)) {
+      rows$STATUS[j] <- "sex_effect_inference_failed"
+      next
+    }
+    L <- numeric(length(beta))
+    L[c(base, interaction)] <- 1
+    rows$ESTIMATE[j] <- sum(L * beta)
+    variance <- drop(crossprod(L, covariance %*% L))
+    if (is.finite(variance) && variance > 0) rows$SE[j] <- sqrt(variance)
+    if (!status %in% c("ok", "singular") || is.null(fit)) next
+    if (!is.finite(rows$ESTIMATE[j]) || !is.finite(rows$SE[j])) {
+      rows$STATUS[j] <- "sex_effect_inference_failed"
+      next
+    }
+    inference <- .pwas_capture(lmerTest::contest1D(fit, L, ddf = "Satterthwaite",
+      confint = TRUE, level = spec$confidence_level))
+    if (is.null(inference$value) || length(inference$warnings)) {
+      rows$STATUS[j] <- "sex_effect_inference_failed"
+      next
+    }
+    ct <- inference$value
+    valid <- is.finite(ct[["Pr(>|t|)"]]) && ct[["df"]] > 0 &&
+      is.finite(ct[["lower"]]) && is.finite(ct[["upper"]])
+    if (!isTRUE(valid)) {
+      rows$STATUS[j] <- "sex_effect_inference_failed"
+      next
+    }
+    rows$DF[j] <- ct[["df"]]
+    rows$CI_LOW[j] <- ct[["lower"]]
+    rows$CI_HIGH[j] <- ct[["upper"]]
+    rows$P_VALUE[j] <- ct[["Pr(>|t|)"]]
+    rows$INFERENCE_OK[j] <- TRUE
+  }
+  rows
 }
 
 .pwas_analyte <- function(index, validated, spec) {
@@ -122,6 +186,7 @@
     FULL_SINGULAR = NA, RESIDUAL_SD = NA_real_,
     WARNINGS = "", ERROR = detail, WORKER_PID = Sys.getpid(), stringsAsFactors = FALSE)
   coefficients <- .pwas_coef_rows(analyte, terms, status)
+  beta <- NULL
   covariance <- NULL
   fit <- NULL
   if (status == "ok") {
@@ -173,7 +238,8 @@
   }
   coefficients$STATUS <- status
   qc$STATUS <- status
-  list(coefficients = coefficients, model_qc = qc,
+  sex_effects <- .pwas_sex_effects(analyte, spec, fit, status, beta, covariance)
+  list(coefficients = coefficients, sex_effects = sex_effects, model_qc = qc,
        visit_coverage = coverage, age_distribution = age_distribution,
        exclusions = exclusions,
        covariance = covariance)

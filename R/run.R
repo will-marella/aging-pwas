@@ -90,9 +90,11 @@ run_pwas_time <- function(pheno, omics, spec, preprocessing, n_cores = 1L, verbo
   design_names <- colnames(stats::model.matrix(.pwas_formula(spec, random = FALSE), template))
   if (anyDuplicated(design_names))
     stop("Declared factor coding produces duplicate model coefficient names; rename covariates or levels.", call. = FALSE)
+  if (any(grepl("^SEX_", design_names)))
+    stop("Declared factor coding produces reserved SEX_ coefficient names; rename covariates or levels.", call. = FALSE)
   rm(template)
   n_analytes <- nrow(validated$omics)
-  components <- c("coefficients", "model_qc", "visit_coverage", "age_distribution", "exclusions")
+  components <- c("coefficients", "sex_effects", "model_qc", "visit_coverage", "age_distribution", "exclusions")
   result <- stats::setNames(vector("list", length(components)), components)
   result$covariance <- list()
   signature <- NULL
@@ -134,15 +136,15 @@ run_pwas_time <- function(pheno, omics, spec, preprocessing, n_cores = 1L, verbo
   n_workers <- min(as.integer(n_cores), length(indices), batch_size)
   if (verbose) message("[PWAS_Time] Fitting ", length(indices), " analytes with ", n_workers, " worker(s).")
   worker <- function(i) .pwas_analyte(i, validated, spec)
-  result$metadata <- list(pipeline_version = "0.4.0", specification = spec,
+  result$metadata <- list(pipeline_version = "0.5.0", specification = spec,
     specification_md5 = .pwas_object_md5(spec), preprocessing = preprocessing,
     input_qc = validated$qc, code = code_metadata,
     fixed_formula = paste(deparse(.pwas_formula(spec, random = FALSE)), collapse = " "),
     full_formula = paste(deparse(.pwas_formula(spec)), collapse = " "),
     confidence_level = spec$confidence_level,
     estimation = "ML; one model per eligible analyte",
-    inference = list(coefficients = "Satterthwaite t"),
-    multiplicity = "BH after all analytes finish, across valid proteins separately within each coefficient term; includes flagged singular fits; withheld p-values excluded",
+    inference = list(coefficients = "Satterthwaite t", sex_effects = "Satterthwaite t contrasts"),
+    multiplicity = "BH after all analytes finish, across valid proteins separately within each coefficient term and each sex/effect combination, within this model; includes flagged singular fits; withheld p-values excluded; no joint correction across models or families",
     started_utc = started_utc,
     requested_cores = as.integer(n_cores), dispatched_workers = n_workers,
     package_versions = package_versions,
@@ -157,6 +159,7 @@ run_pwas_time <- function(pheno, omics, spec, preprocessing, n_cores = 1L, verbo
     if (any(vapply(results, inherits, logical(1), what = "try-error")))
       stop("A worker failed outside a model fit; any earlier checkpoint is preserved.", call. = FALSE)
     result$coefficients$BH_P_VALUE <- NULL
+    result$sex_effects$BH_P_VALUE <- NULL
     for (name in components) {
       table <- rbind(result[[name]], do.call(rbind, lapply(results, `[[`, name)))
       rownames(table) <- NULL
@@ -169,6 +172,10 @@ run_pwas_time <- function(pheno, omics, spec, preprocessing, n_cores = 1L, verbo
     result$coefficients <- adjusted$table
     if (!complete) result$coefficients$BH_P_VALUE <- NA_real_
     result$multiplicity <- adjusted$families
+    adjusted_sex <- .pwas_adjust(result$sex_effects, c("SEX", "EFFECT"), "sex_effects")
+    result$sex_effects <- adjusted_sex$table
+    if (!complete) result$sex_effects$BH_P_VALUE <- NA_real_
+    result$multiplicity <- rbind(result$multiplicity, adjusted_sex$families)
     finished <- Sys.time()
     result$metadata$finished_utc <- format(finished, tz = "UTC", usetz = TRUE)
     result$metadata$elapsed_seconds <- previous_elapsed + as.numeric(difftime(finished, started, units = "secs"))
@@ -187,8 +194,35 @@ run_pwas_time <- function(pheno, omics, spec, preprocessing, n_cores = 1L, verbo
   }
   if (verbose) message("[PWAS_Time] Finished in ", round(result$metadata$elapsed_seconds, 1), " seconds; ",
     sum(tapply(result$coefficients$INFERENCE_OK, result$coefficients$ANALYTE_NAME, all)),
-    "/", n_analytes, " analytes have complete inference.")
+    "/", n_analytes, " analytes have complete coefficient inference.")
   result
+}
+
+# Run both prespecified models on the same input tables. Each model owns its
+# checkpoint and multiplicity families; fitting one never overwrites the other.
+run_pwas_time_models <- function(pheno, omics, spec, preprocessing, n_cores = 1L,
+                                 verbose = TRUE, output_dir = NULL,
+                                 checkpoint_every = 50L) {
+  spec <- .validate_pwas_spec(spec)
+  if (!is.null(output_dir)) {
+    if (!is.character(output_dir) || length(output_dir) != 1L || is.na(output_dir) || !nzchar(output_dir))
+      stop("output_dir must be one nonempty path.", call. = FALSE)
+    if (file.exists(output_dir) && !dir.exists(output_dir)) stop("output_dir is a file.", call. = FALSE)
+    if (any(file.exists(file.path(output_dir, c("result.rds", "results.csv")))))
+      stop("Output directory contains single-model results; choose a new parent directory for both models.", call. = FALSE)
+  }
+  models <- c("simple", "age_interactions")
+  results <- stats::setNames(vector("list", length(models)), models)
+  for (model in models) {
+    model_spec <- spec
+    model_spec$model <- model
+    if (isTRUE(verbose)) message("[PWAS_Time] Model: ", model)
+    results[[model]] <- run_pwas_time(pheno, omics, model_spec, preprocessing,
+      n_cores = n_cores, verbose = verbose,
+      output_dir = if (is.null(output_dir)) NULL else file.path(output_dir, model),
+      checkpoint_every = checkpoint_every)
+  }
+  results
 }
 
 summarize_pwas_time <- function(result) {
@@ -211,6 +245,14 @@ summarize_pwas_time <- function(result) {
     rows <- result$coefficients[result$coefficients$TERM == term, , drop = FALSE]
     rows <- rows[match(table$ANALYTE_NAME, rows$ANALYTE_NAME), , drop = FALSE]
     for (field in fields) table[[paste0(term, "__", field)]] <- rows[[field]]
+  }
+  for (sex in unique(result$sex_effects$SEX)) {
+    for (effect in unique(result$sex_effects$EFFECT)) {
+      rows <- result$sex_effects[result$sex_effects$SEX == sex & result$sex_effects$EFFECT == effect, , drop = FALSE]
+      rows <- rows[match(table$ANALYTE_NAME, rows$ANALYTE_NAME), , drop = FALSE]
+      for (field in c(fields, "STATUS"))
+        table[[paste0("SEX_", sex, "__", effect, "__", field)]] <- rows[[field]]
+    }
   }
   table
 }

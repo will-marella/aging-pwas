@@ -5,10 +5,11 @@ library(tidyr)
 source("../aging-pwas/R/pwas_time.R")
 
 # Use NULL for all proteins. Rerun with the same settings/folder to resume.
-n_proteins <- 20L
+n_proteins <- NULL
 n_cores <- 2L
 checkpoint_every <- 50L
-output_dir <- "../Results/PWAS_Time_age_quadratic_smoke"
+age_center <- 40
+output_dir <- "../Results/PWAS_Time_quadratic_sex_full"
 
 proteomics <- read_csv(
   "../CARDIA_Proteomics/WTM_CARDIA_Proteomics_analysis_dataset.csv",
@@ -56,12 +57,10 @@ for (visit in repeat_visits) {
 if (!is.null(n_proteins)) omics <- head(omics, n_proteins)
 rm(proteomics)
 
-spec <- pwas_time_spec(
-  age_center = 40,
-  covariates = list(
-    RACE = list(type = "factor", timing = "baseline",
-                levels = c("5", "4"), reference = "5")
-  )
+# Shared adjustment set for both models.
+covariates <- list(
+  RACE = list(type = "factor", timing = "baseline",
+              levels = c("5", "4"), reference = "5")
 )
 
 # Add the upstream normalization/QC details when available.
@@ -73,6 +72,32 @@ preprocessing <- list(
   missing_values = "Replicate means use available values; all-missing means remain NA; no imputation"
 )
 
-result <- run_pwas_time(pheno, omics, spec, preprocessing, n_cores = n_cores,
-                        output_dir = output_dir, checkpoint_every = checkpoint_every)
-print(summarize_pwas_time(result))
+# Model 1: sex-specific quadratic time, with age adjusting baseline levels.
+simple_spec <- pwas_time_spec(
+  age_center = age_center,
+  covariates = covariates,
+  model = "simple"
+)
+message("[PWAS_Time] Model: simple")
+simple_results <- run_pwas_time(
+  pheno, omics, simple_spec, preprocessing,
+  n_cores = n_cores,
+  output_dir = file.path(output_dir, "simple"),
+  checkpoint_every = checkpoint_every
+)
+print(summarize_pwas_time(simple_results))
+
+# Model 2: additionally let baseline age modify time and time squared by sex.
+age_spec <- pwas_time_spec(
+  age_center = age_center,
+  covariates = covariates,
+  model = "age_interactions"
+)
+message("[PWAS_Time] Model: age_interactions")
+age_results <- run_pwas_time(
+  pheno, omics, age_spec, preprocessing,
+  n_cores = n_cores,
+  output_dir = file.path(output_dir, "age_interactions"),
+  checkpoint_every = checkpoint_every
+)
+print(summarize_pwas_time(age_results))
