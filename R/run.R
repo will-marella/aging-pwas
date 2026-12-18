@@ -136,7 +136,7 @@ run_pwas_time <- function(pheno, omics, spec, preprocessing, n_cores = 1L, verbo
   n_workers <- min(as.integer(n_cores), length(indices), batch_size)
   if (verbose) message("[PWAS_Time] Fitting ", length(indices), " analytes with ", n_workers, " worker(s).")
   worker <- function(i) .pwas_analyte(i, validated, spec)
-  result$metadata <- list(pipeline_version = "0.5.0", specification = spec,
+  result$metadata <- list(pipeline_version = "0.6.0", specification = spec,
     specification_md5 = .pwas_object_md5(spec), preprocessing = preprocessing,
     input_qc = validated$qc, code = code_metadata,
     fixed_formula = paste(deparse(.pwas_formula(spec, random = FALSE)), collapse = " "),

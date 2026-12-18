@@ -16,7 +16,7 @@ protein ~ AGE_C * FEMALE * (TIME_YEARS + I(TIME_YEARS^2)) +
   (1 + TIME_YEARS | SUBJECT_ID)
 ```
 
-`AGE_C` is baseline age minus a prespecified constant; `FEMALE = 0` denotes men and `1` denotes women. Both models adjust baseline levels for age separately by sex and allow sex-specific quadratic follow-up trajectories. The expanded model adds four terms allowing baseline age to modify the time and time-squared coefficients separately by sex. Neither model includes baseline age squared or uses significance gates. The shared model specification is version 0.4.0; the pipeline is version 0.5.0.
+`AGE_C` is baseline age minus a prespecified constant. `FEMALE = 0` denotes men and `1` denotes women. Both models adjust baseline levels for age separately by sex and allow sex-specific quadratic follow-up trajectories. The expanded model adds four terms allowing baseline age to modify the time and time-squared coefficients separately by sex. Neither model includes baseline age squared or uses significance gates. Pipeline version 0.6.0 uses model specification 0.4.0.
 
 ## Run the synthetic example
 
@@ -83,11 +83,11 @@ Only code, documentation, and synthetic examples belong in this repository. Coho
 Rscript ../aging-pwas/scripts/run_cardia.R
 ```
 
-It defaults to all proteins (`n_proteins <- NULL`), two workers, and checkpointing every 50 proteins (also at the end of a shorter run). It runs both models under `../Results/PWAS_Time_quadratic_sex_full/`. It uses each participant's first `VISIT_AGE_CALC` as baseline, `FEMALE = SEX - 1`, categorical race with reference code 5, and age center 40. `TIME_YEARS` therefore directly estimates men's initial slope at baseline age 40. Sex-specific estimates and Satterthwaite tests are also reported for women. The engine validates the prepared inputs. Each model writes `result.rds` and `results.csv`. The script can also be sourced in R from the same working directory.
+It defaults to all proteins (`n_proteins <- NULL`), two workers, and checkpointing every 50 proteins (also at the end of a shorter run). It runs both models under `../Results/PWAS_Time_quadratic_sex_full_v0.6.0/`. It uses each participant's first `VISIT_AGE_CALC` as baseline, `FEMALE = SEX - 1`, categorical race with reference code 5, and age center 40. `TIME_YEARS` therefore directly estimates men's initial slope at baseline age 40. Sex-specific estimates and Satterthwaite tests are also reported for women. The engine validates the prepared inputs. Each model writes `result.rds` and `results.csv`. The script can also be sourced in R from the same working directory.
 
 The runner explicitly defines `simple_spec` with `model = "simple"` and `age_spec` with `model = "age_interactions"`, then makes two separate `run_pwas_time()` calls. These return `simple_results` and `age_results` and write to the `simple/` and `age_interactions/` subdirectories, respectively.
 
-This revision replaces quadratic baseline age with quadratic follow-up time and sex interactions. Use a new output directory; previous-model checkpoints cannot be resumed. Downstream scripts must use the new terms and distinguish men's coefficients, sex differences, and women's combined effects.
+Version 0.6.0 adds baseline-age tests for each sex to both models. The formulas are unchanged. Update the engine and runner together. If using a local copy of the runner, point it at a fresh output directory for the first run. Checkpoints from 0.5.0 lack the new tests.
 
 Repeat samples at the same participant-time are averaged per protein on the supplied NPX scale, retaining the first sample ID. Their baseline age, sex, and race must agree. Means use available values; proteins missing in all repeats remain `NA`.
 
@@ -107,7 +107,7 @@ From your analysis working directory, make a local run script:
 cp ../aging-pwas/scripts/run_cardia.R run_cardia_full.R
 ```
 
-Check the input path, set your allocated `n_cores`, and choose a fresh `output_dir`, for example `"../Results/PWAS_Time_quadratic_sex_full"`. Keep `n_proteins <- NULL` for all proteins and `age_center = 40` for this CARDIA run. A small smoke run can set `n_proteins <- 20L` and use a separate output directory. Then start a persistent terminal and run the script inside it:
+Check the input path, set your allocated `n_cores`, and check that `output_dir` is fresh or contains a matching checkpoint. Keep `n_proteins <- NULL` for all proteins and `age_center = 40` for this CARDIA run. A small smoke run can set `n_proteins <- 20L` and use a separate output directory. Then start a persistent terminal and run the script inside it:
 
 ```sh
 tmux new -s pwas
@@ -116,7 +116,7 @@ Rscript run_cardia_full.R
 
 Detach with **Ctrl-b**, then **d**. Reconnect using `tmux attach -t pwas`. To stop the R process, attach and press **Ctrl-c**; restart with the same `Rscript` command to resume from the last checkpoint. tmux keeps the terminal session running through an SSH disconnect; checkpointing handles an interrupted R process or machine restart.
 
-For a console log as well, replace the `Rscript` line with `Rscript run_cardia_full.R >> ../Results/PWAS_Time_quadratic_sex_full.log 2>&1` and monitor it from another terminal with `tail -f ../Results/PWAS_Time_quadratic_sex_full.log`.
+For a console log as well, replace the `Rscript` line with `Rscript run_cardia_full.R >> ../Results/PWAS_Time_quadratic_sex_full_v0.6.0.log 2>&1` and monitor it from another terminal with `tail -f ../Results/PWAS_Time_quadratic_sex_full_v0.6.0.log`.
 
 ## Outputs
 
@@ -125,7 +125,9 @@ Each model writes two result files in its own subdirectory:
 - `result.rds`: coefficients, sex-specific effects, coefficient covariance matrices, QC, baseline-age summaries and five-year age-band counts, and run metadata.
 - `results.csv`: one row per protein with fixed-effect and sex-specific estimates, SEs, confidence intervals, p-values/BH corrections, counts, and fit status.
 
-Sex-specific effects cover time and time squared in both models, plus age×time and age×time squared in the expanded model. Women's effects combine the reference-sex coefficient and its sex interaction, with covariance-aware SEs and Satterthwaite inference. BH correction is separate for each coefficient and each sex/effect within each model; it does not control one combined family across all models, effects, and sexes. No likelihood-ratio comparisons, significance gates, power study, or trajectory plots are produced. See `INPUTS_OUTPUTS.md` for the exact schema and interpretation.
+Both models report `time`, `time_squared` and `age` for each sex. The expanded model also reports `age_time` and `age_time_squared`. At follow-up year zero, the baseline-age association is `AGE_C` for men and `AGE_C + AGE_C:FEMALE1` for women. In the RDS, select `subset(result$sex_effects, EFFECT == "age")`. In the CSV, the women's adjusted p-value is `SEX_women__age__BH_P_VALUE`.
+
+Women's effects combine the reference-sex coefficient and its sex interaction, with covariance-aware SEs and Satterthwaite inference. BH correction runs separately for each coefficient and each sex/effect within each model. No likelihood-ratio comparisons, significance gates, power study, or trajectory plots are produced. See `INPUTS_OUTPUTS.md` for the exact schema and interpretation.
 
 Age summaries count each participant once. Input summaries describe all input participants; per-protein summaries describe participants retained after abundance, covariate and repeated-visit exclusions. They preserve the original baseline age even when that protein's baseline measurement is missing. The RDS contains aggregate summaries, not participant records.
 

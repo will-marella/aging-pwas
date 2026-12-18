@@ -78,10 +78,16 @@ testthat::test_that("both models and sex-specific contrasts agree with independe
       reported$ESTIMATE + qt(.975, reported$DF) * reported$SE)
     testthat::expect_false(any(grepl("AGE_C^2", reported$TERM, fixed = TRUE)))
     testthat::expect_true("AGE_C:FEMALE1" %in% reported$TERM)
-    testthat::expect_equal(nrow(result$sex_effects), if (model == "simple") 4L else 8L)
-
-    base_terms <- c(time = "TIME_YEARS", time_squared = "I(TIME_YEARS^2)",
-      age_time = "TIME_YEARS:AGE_C", age_time_squared = "I(TIME_YEARS^2):AGE_C")
+    # At t = 0, the baseline age association uses no age-by-time terms.
+    base_terms <- c(time = "TIME_YEARS", time_squared = "I(TIME_YEARS^2)")
+    if (model == "age_interactions") {
+      base_terms <- c(base_terms, age_time = "TIME_YEARS:AGE_C",
+                      age_time_squared = "I(TIME_YEARS^2):AGE_C")
+    }
+    base_terms <- c(base_terms, age = "AGE_C")
+    testthat::expect_identical(result$sex_effects$SEX,
+                               rep(c("men", "women"), each = length(base_terms)))
+    testthat::expect_identical(result$sex_effects$EFFECT, rep(names(base_terms), 2L))
     for (i in seq_len(nrow(result$sex_effects))) {
       row <- result$sex_effects[i, ]
       base <- base_terms[[row$EFFECT]]
@@ -232,6 +238,10 @@ testthat::test_that("all-missing and constant analytes remain in every fit ledge
   m <- result$multiplicity
   testthat::expect_equal(m$N_REQUESTED, rep(4L, nrow(m)))
   testthat::expect_equal(m$N_WITHHELD, rep(2L, nrow(m)))
+  age <- subset(result$sex_effects, EFFECT == "age" & ANALYTE_NAME %in% bad$ANALYTE_NAME)
+  testthat::expect_equal(nrow(age), 4L)
+  testthat::expect_false(any(age$INFERENCE_OK))
+  testthat::expect_true(all(is.na(age$BH_P_VALUE)))
   testthat::expect_equal(sum(subset(result$exclusions, ANALYTE_NAME == "all_missing")$N_SAMPLES), 640)
   out <- tempfile("pwas-failed-export-")
   on.exit(unlink(out, recursive = TRUE))
@@ -369,9 +379,20 @@ testthat::test_that("paired models share retained observations and resume indepe
   for (model in names(paired)) {
     result <- paired[[model]]
     testthat::expect_equal(result$metadata$specification$model, model)
+    testthat::expect_identical(result$metadata$pipeline_version, "0.6.0")
+    testthat::expect_identical(result$metadata$specification$version, "0.4.0")
     testthat::expect_true(result$metadata$checkpoint$complete)
     testthat::expect_setequal(list.files(file.path(out, model)), c("result.rds", "results.csv"))
-    for (sex in unique(result$sex_effects$SEX)) {
+    exported <- read.csv(file.path(out, model, "results.csv"), check.names = FALSE)
+    for (sex in c("men", "women")) {
+      family <- subset(result$multiplicity,
+                       COMPONENT == "sex_effects" & FAMILY == paste(sex, "/ age"))
+      testthat::expect_equal(family$N_VALID_P, 2L)
+      age <- subset(result$sex_effects, SEX == sex & EFFECT == "age")
+      testthat::expect_identical(age$ANALYTE_NAME, exported$ANALYTE_NAME)
+      for (field in c("ESTIMATE", "SE", "DF", "P_VALUE", "BH_P_VALUE"))
+        testthat::expect_equal(exported[[paste0("SEX_", sex, "__age__", field)]],
+                               age[[field]], tolerance = 1e-12)
       for (effect in unique(result$sex_effects$EFFECT)) {
         rows <- subset(result$sex_effects, SEX == sex & EFFECT == effect)
         testthat::expect_equal(rows$BH_P_VALUE, p.adjust(rows$P_VALUE, "BH"))
@@ -543,6 +564,8 @@ testthat::test_that("interrupted runs resume from saved proteins and finalize BH
   testthat::expect_equal(nrow(csv), 2L)
   testthat::expect_true(all(is.na(csv[["TIME_YEARS__BH_P_VALUE"]])))
   testthat::expect_true(all(is.na(csv[["SEX_women__age_time_squared__BH_P_VALUE"]])))
+  testthat::expect_equal(nrow(subset(partial$sex_effects, EFFECT == "age")), 4L)
+  testthat::expect_equal(csv[["SEX_women__age__BH_P_VALUE"]], rep(NA, 2L))
 
   saved_hashes <- tools::md5sum(list.files(out, full.names = TRUE))
   altered <- fixture$omics; altered[1, 2] <- altered[1, 2] + 1
@@ -571,6 +594,9 @@ testthat::test_that("interrupted runs resume from saved proteins and finalize BH
   csv <- read.csv(file.path(out, "results.csv"), check.names = FALSE)
   testthat::expect_equal(csv$ANALYTE_NAME, fixture$omics$ANALYTE_NAME)
   testthat::expect_true(all(is.finite(csv[["TIME_YEARS__BH_P_VALUE"]])))
+  women_age <- subset(fit_fixture$sex_effects, SEX == "women" & EFFECT == "age")
+  testthat::expect_equal(csv[["SEX_women__age__BH_P_VALUE"]], p.adjust(women_age$P_VALUE, "BH"),
+                         tolerance = 1e-12)
   calls <- 0L
   restored <- with_fit_override(counting, run())
   testthat::expect_equal(calls, 0L)

@@ -52,7 +52,7 @@
     INFERENCE_OK = FALSE, STATUS = status, stringsAsFactors = FALSE)
 }
 
-# Report sex-specific trajectory coefficients while the fitted model retains the
+# Report sex-specific coefficients while the fitted model retains the
 # variance-parameter derivatives required for Satterthwaite contrast inference.
 .pwas_sex_effects <- function(analyte, spec, fit, status, beta = NULL, covariance = NULL) {
   components <- list(time = "TIME_YEARS", time_squared = "I(TIME_YEARS^2)")
@@ -60,6 +60,8 @@
     components$age_time <- c("TIME_YEARS", "AGE_C")
     components$age_time_squared <- c("I(TIME_YEARS^2)", "AGE_C")
   }
+  # At TIME_YEARS = 0 the baseline-age contrast is the same in both models.
+  components$age <- "AGE_C"
   effects <- names(components)
   rows <- data.frame(ANALYTE_NAME = analyte,
     SEX = rep(c("men", "women"), each = length(effects)),

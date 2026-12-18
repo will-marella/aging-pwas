@@ -9,7 +9,8 @@ n_proteins <- NULL
 n_cores <- 2L
 checkpoint_every <- 50L
 age_center <- 40
-output_dir <- "../Results/PWAS_Time_quadratic_sex_full"
+# Keep the earlier checkpoints without sex-specific AGE_C tests intact.
+output_dir <- "../Results/PWAS_Time_quadratic_sex_full_v0.6.0"
 
 proteomics <- read_csv(
   "../CARDIA_Proteomics/WTM_CARDIA_Proteomics_analysis_dataset.csv",

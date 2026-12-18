@@ -109,8 +109,9 @@ The `sex_effects` table contains these effects for `SEX = "men"` and `"women"`:
 | `time_squared` | Quadratic follow-up coefficient at the chosen baseline-age center; half the acceleration. |
 | `age_time` | Change in the initial slope per additional year of baseline age; expanded model only. |
 | `age_time_squared` | Change in the quadratic coefficient per additional year of baseline age; expanded model only. |
+| `age` | Difference in fitted protein level per additional year of baseline age at `TIME_YEARS = 0` in both models. |
 
-For men, these are the corresponding reference-sex coefficients. For women, each is the reference-sex coefficient plus its `FEMALE1` interaction, with the covariance between estimates included in its SE. The interaction alone tests the sex difference. For example, women's `age_time_squared` combines `I(TIME_YEARS^2):AGE_C` and `I(TIME_YEARS^2):AGE_C:FEMALE1`.
+For men, these are the corresponding reference-sex coefficients. For women, each is the reference-sex coefficient plus its `FEMALE1` interaction, with the covariance between estimates included in its SE. For `age`, men use `AGE_C` and women use `AGE_C + AGE_C:FEMALE1`. The interaction alone tests the sex difference. Women's `age_time_squared` combines `I(TIME_YEARS^2):AGE_C` and `I(TIME_YEARS^2):AGE_C:FEMALE1`.
 
 For a given sex and centered baseline age `a`, write the mean trajectory as `C(a) + L(a) * t + Q(a) * t^2`, holding adjustment covariates fixed. In the expanded model, `L(a) = time + a * age_time` and `Q(a) = time_squared + a * age_time_squared`, using that sex's effects. Acceleration is `2 * Q(a)` and is constant over follow-up for that trajectory. A quadratic has no isolated inflection point or time of maximal acceleration; `-L(a)/(2 * Q(a))` is a possible peak/trough, subject to observed support. This pipeline does not estimate turning points or produce trajectory plots.
 
@@ -131,7 +132,7 @@ Each result object contains:
 | Component | Contents |
 | --- | --- |
 | `coefficients` | One row per protein and fixed-effect term: `ANALYTE_NAME`, `TERM`, `ESTIMATE`, `SE`, `DF`, `CI_LOW`, `CI_HIGH`, `P_VALUE`, `BH_P_VALUE`, `INFERENCE_OK`, `STATUS`. |
-| `sex_effects` | One row per protein, `SEX`, and `EFFECT`, with the same estimate/inference/status fields as `coefficients`. Four rows per protein in the simple model; eight in the expanded model. |
+| `sex_effects` | One row per protein, `SEX`, and `EFFECT`, with the same estimate/inference/status fields as `coefficients`. Six rows per protein in the simple model and ten in the expanded model. |
 | `covariance` | A named list of fixed-effect coefficient covariance matrices, one per protein when available. |
 | `model_qc` | One row per protein: retained sample/participant counts, age/time ranges, baseline-age quartiles/mean/SD, rank, convergence, singularity, residual SD, warnings/errors, status, and worker PID. |
 | `visit_coverage` | Retained visit-count distributions per protein. |
@@ -190,7 +191,9 @@ Checkpoint messages include completed counts, percentage, elapsed time and an ap
 
 Version 0.2.0 removes the earlier draft's likelihood-ratio tests, contrast configuration, and individual table exports. Version 0.2.1 retains inference for converged singular fits and flags them. Recreate configurations with the current `pwas_time_spec()` interface and rerun fits to obtain previously withheld inference; existing output directories are not modified.
 
-Pipeline version 0.3.0 added checkpoint/resume. Version 0.4.0 used model specification 0.3.0, with linear time interacting with quadratic baseline age, and added age summaries and progress timing. The current pipeline version 0.5.0 uses model specification 0.4.0: quadratic time, linear baseline age, sex interactions, the two model choices, and sex-specific inference. Recreate the specification with the current constructor and use a fresh output directory. Previous-model checkpoints cannot be resumed, and downstream scripts must use the new terms and output structure.
+Pipeline version 0.3.0 added checkpoint/resume. Version 0.4.0 used model specification 0.3.0, with linear time interacting with quadratic baseline age, and added age summaries and progress timing. Pipeline version 0.5.0 introduced model specification 0.4.0 with quadratic time, linear baseline age, sex interactions, the two model choices and sex-specific inference.
+
+Version 0.6.0 keeps model specification 0.4.0 and adds `EFFECT = "age"` to each sex in both models. The CSV adds `SEX_men__age__*` and `SEX_women__age__*`. Each is a separate BH family. Use a fresh output directory for the rerun. The previous checkpoints lack the fitted-model information needed for the women's baseline-age Satterthwaite test.
 
 ## Command-line runner
 
